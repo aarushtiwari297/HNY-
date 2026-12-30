@@ -29,9 +29,16 @@ export function CreatorWelcome({
       const invite = inviteBandRef.current;
       if (!card || !flowerRef.current) return;
 
-      const isCompact = window.innerHeight < 760 || window.innerWidth < 520;
-      const crownY = isCompact ? -window.innerHeight * 0.22 : -window.innerHeight * 0.19;
-      const crownScale = isCompact ? 0.68 : 0.74;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const isShort = vh < 660;
+      const isCompact = vh < 760 || vw < 520;
+      const crownY = isShort
+        ? -vh * 0.24
+        : isCompact
+          ? -vh * 0.22
+          : -vh * 0.19;
+      const crownScale = isShort ? 0.54 : isCompact ? 0.66 : 0.74;
 
       gsap.set(card, { opacity: 0, y: 24 });
       gsap.set(card.querySelectorAll(".welcome-reveal"), { opacity: 0, y: 12 });

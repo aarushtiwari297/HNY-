@@ -79,7 +79,8 @@ export function AmbientBackdrop() {
       fgCanvas.height = Math.floor(h * dpr);
       fgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      bgParticles = Array.from({ length: 70 }, () => spawn3D(true));
+      const isMobile = w < 640;
+      bgParticles = Array.from({ length: isMobile ? 42 : 70 }, () => spawn3D(true));
       fgMotes = Array.from({ length: 7 }, (_, i) => ({
         x: Math.random() * w,
         y: Math.random() * h,
@@ -108,17 +109,17 @@ export function AmbientBackdrop() {
 
       bgCtx.clearRect(0, 0, w, h);
 
-      // Volumetric mist ribbons
+      // Volumetric mist ribbons (radial-softened strokes without expensive per-frame CSS blur filter)
       const ribbons = [
-        { yBase: h * 0.32, amp: h * 0.055, thick: h * 0.22, speed: 0.2, color: "rgba(130, 102, 178, 0.05)" },
-        { yBase: h * 0.5, amp: h * 0.075, thick: h * 0.24, speed: -0.16, color: "rgba(178, 120, 152, 0.042)" },
+        { yBase: h * 0.32, amp: h * 0.055, thick: h * 0.22, speed: 0.2, color: "rgba(130, 102, 178, 0.032)" },
+        { yBase: h * 0.5, amp: h * 0.075, thick: h * 0.24, speed: -0.16, color: "rgba(178, 120, 152, 0.028)" },
       ];
       for (let r = 0; r < ribbons.length; r++) {
         const rb = ribbons[r];
         bgCtx.save();
         bgCtx.beginPath();
-        for (let i = 0; i <= 12; i++) {
-          const u = i / 12;
+        for (let i = 0; i <= 10; i++) {
+          const u = i / 10;
           const x = u * w;
           const y =
             rb.yBase +
@@ -130,7 +131,6 @@ export function AmbientBackdrop() {
         bgCtx.lineWidth = rb.thick;
         bgCtx.lineCap = "round";
         bgCtx.strokeStyle = rb.color;
-        bgCtx.filter = "blur(42px)";
         bgCtx.stroke();
         bgCtx.restore();
       }

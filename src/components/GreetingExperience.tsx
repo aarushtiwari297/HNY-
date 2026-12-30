@@ -22,15 +22,30 @@ export function GreetingExperience({ data, onBackHome, onEdit }: GreetingExperie
     if (!card || !flowerRef.current) return;
 
     const hasPhotos = data.photos.length > 0;
-    const isCompact = window.innerHeight < 760 || window.innerWidth < 520;
-    const crownY = hasPhotos
-      ? isCompact
-        ? -window.innerHeight * 0.25
-        : -window.innerHeight * 0.22
-      : isCompact
-        ? -window.innerHeight * 0.20
-        : -window.innerHeight * 0.17;
-    const crownScale = hasPhotos ? (isCompact ? 0.62 : 0.7) : isCompact ? 0.72 : 0.78;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const isShort = vh < 660;
+    const isCompact = vh < 760 || vw < 520;
+    const crownY = isShort
+      ? -vh * (hasPhotos ? 0.27 : 0.24)
+      : hasPhotos
+        ? isCompact
+          ? -vh * 0.25
+          : -vh * 0.22
+        : isCompact
+          ? -vh * 0.20
+          : -vh * 0.17;
+    const crownScale = isShort
+      ? hasPhotos
+        ? 0.48
+        : 0.54
+      : hasPhotos
+        ? isCompact
+          ? 0.60
+          : 0.70
+        : isCompact
+          ? 0.70
+          : 0.78;
 
     gsap.set(card, { opacity: 0, y: 24 });
     gsap.set(card.querySelectorAll(".reveal-item"), { opacity: 0, y: 12 });
