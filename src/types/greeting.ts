@@ -28,9 +28,21 @@ export interface SupportedVideoFormat {
   label: string;
 }
 
+export interface VideoDiagnostics {
+  blobSizeBytes: number;
+  blobMimeType: string;
+  filename: string;
+  actualDurationSeconds: number | null;
+  chunkCount: number;
+  recorderState: string;
+  startTimestamp: string;
+  stopTimestamp: string;
+}
+
 export interface GeneratedVideo {
   url: string;
   blob: Blob;
   format: SupportedVideoFormat;
   filename: string;
+  diagnostics: VideoDiagnostics;
 }

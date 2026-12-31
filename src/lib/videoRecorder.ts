@@ -16,9 +16,12 @@ import type { GeneratedVideo, GreetingData, SupportedVideoFormat } from "@/types
 export type RecordingStage = "preparing" | "rendering" | "recording";
 
 const CANDIDATE_FORMATS: SupportedVideoFormat[] = [
+  { mimeType: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", extension: "mp4", label: "MP4 (H.264 + AAC)" },
   { mimeType: "video/mp4;codecs=avc1.42E01E", extension: "mp4", label: "MP4 (H.264)" },
   { mimeType: "video/mp4", extension: "mp4", label: "MP4" },
+  { mimeType: "video/webm;codecs=vp9,opus", extension: "webm", label: "WebM (VP9 + Opus)" },
   { mimeType: "video/webm;codecs=vp9", extension: "webm", label: "WebM (VP9)" },
+  { mimeType: "video/webm;codecs=vp8,opus", extension: "webm", label: "WebM (VP8 + Opus)" },
   { mimeType: "video/webm;codecs=vp8", extension: "webm", label: "WebM (VP8)" },
   { mimeType: "video/webm", extension: "webm", label: "WebM" },
 ];
@@ -38,6 +41,62 @@ export function detectSupportedVideoFormat(): SupportedVideoFormat | null {
   return null;
 }
 
+/**
+ * Measure actual playable duration of a recorded Blob using a temporary <video> element.
+ * Handles the Chrome/WebM Infinity-duration metadata quirk via a safe seek.
+ */
+export async function measureVideoBlobDuration(blob: Blob): Promise<number | null> {
+  if (typeof document === "undefined") return null;
+  const tempUrl = URL.createObjectURL(blob);
+  const videoEl = document.createElement("video");
+  videoEl.preload = "metadata";
+  videoEl.muted = true;
+
+  try {
+    const measured = await new Promise<number | null>((resolve) => {
+      const cleanupListeners = () => {
+        videoEl.onloadedmetadata = null;
+        videoEl.ontimeupdate = null;
+        videoEl.onerror = null;
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        cleanupListeners();
+        resolve(Number.isFinite(videoEl.duration) ? videoEl.duration : null);
+      }, 2500);
+
+      videoEl.onerror = () => {
+        window.clearTimeout(timeoutId);
+        cleanupListeners();
+        resolve(null);
+      };
+
+      videoEl.onloadedmetadata = () => {
+        if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+          window.clearTimeout(timeoutId);
+          cleanupListeners();
+          resolve(videoEl.duration);
+          return;
+        }
+        // WebM MediaRecorder blobs may report Infinity until seeked
+        videoEl.ontimeupdate = () => {
+          videoEl.ontimeupdate = null;
+          window.clearTimeout(timeoutId);
+          cleanupListeners();
+          resolve(Number.isFinite(videoEl.duration) ? videoEl.duration : null);
+        };
+        videoEl.currentTime = 1e10;
+      };
+
+      videoEl.src = tempUrl;
+    });
+    return measured;
+  } finally {
+    videoEl.removeAttribute("src");
+    videoEl.load();
+    URL.revokeObjectURL(tempUrl);
+  }
+}
 interface RenderOptions {
   data: GreetingData;
   includeMusic?: boolean;
@@ -400,20 +459,37 @@ export async function renderGreetingVideo({
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(stream, {
       mimeType: format.mimeType,
-      videoBitsPerSecond: 5_000_000,
+      videoBitsPerSecond: 3_000_000,
     });
 
+    let stopTimestamp = "";
+    const startTimestamp = new Date().toISOString();
+
     recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      if (ev.data && ev.data.size > 0) {
+        chunks.push(ev.data);
+      }
     };
 
     const stopped = new Promise<Blob>((resolve, reject) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: format.mimeType }));
-      recorder.onerror = () => reject(new Error("MediaRecorder encountered an encoding error."));
+      recorder.onstop = () => {
+        stopTimestamp = new Date().toISOString();
+        const finalMimeType = recorder.mimeType || format.mimeType;
+        const finalBlob = new Blob(chunks, { type: finalMimeType });
+        // Release stream & audio tracks ONLY AFTER all chunks are flushed in onstop
+        stream.getTracks().forEach((tr) => tr.stop());
+        audioHandle.cleanup();
+        resolve(finalBlob);
+      };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        audioHandle.cleanup();
+        reject(new Error("MediaRecorder encountered an encoding error."));
+      };
     });
 
     onStageChange("rendering");
-    recorder.start(250);
+    recorder.start(1000);
     onStageChange("recording");
 
     let elapsed = 0;
@@ -422,9 +498,12 @@ export async function renderGreetingVideo({
     await new Promise<void>((resolve, reject) => {
       const frameLoop = () => {
         if (signal?.aborted) {
-          if (recorder.state !== "inactive") recorder.stop();
-          stream.getTracks().forEach((tr) => tr.stop());
-          audioHandle.cleanup();
+          if (recorder.state !== "inactive") {
+            recorder.stop();
+          } else {
+            stream.getTracks().forEach((tr) => tr.stop());
+            audioHandle.cleanup();
+          }
           reject(new DOMException("Video generation cancelled.", "AbortError"));
           return;
         }
@@ -581,9 +660,16 @@ export async function renderGreetingVideo({
         }
 
         if (elapsed >= duration) {
-          if (recorder.state !== "inactive") recorder.stop();
-          stream.getTracks().forEach((tr) => tr.stop());
-          audioHandle.cleanup();
+          if (recorder.state === "recording") {
+            try {
+              recorder.requestData();
+            } catch {
+              // Ignore if browser disallows requestData immediately before stop
+            }
+          }
+          if (recorder.state !== "inactive") {
+            recorder.stop();
+          }
           resolve();
           return;
         }
@@ -594,14 +680,29 @@ export async function renderGreetingVideo({
     });
 
     const blob = await stopped;
+    const actualDurationSeconds = await measureVideoBlobDuration(blob);
     const url = URL.createObjectURL(blob);
     const safeRecipient =
       data.recipientName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "2027";
+    const filename = `new-year-2027-${safeRecipient}.${format.extension}`;
+    const diagnostics = {
+      blobSizeBytes: blob.size,
+      blobMimeType: blob.type || format.mimeType,
+      filename,
+      actualDurationSeconds,
+      chunkCount: chunks.length,
+      recorderState: recorder.state,
+      startTimestamp,
+      stopTimestamp,
+    };
+    console.info("[WishingBloom:VideoRecorder] Recording complete", diagnostics);
+
     return {
       url,
       blob,
       format,
-      filename: `new-year-2027-${safeRecipient}.${format.extension}`,
+      filename,
+      diagnostics,
     };
   } finally {
     bitmaps.forEach((b) => b.close());

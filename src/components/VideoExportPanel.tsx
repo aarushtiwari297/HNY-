@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   detectSupportedVideoFormat,
+  measureVideoBlobDuration,
   renderGreetingVideo,
   type RecordingStage,
 } from "@/lib/videoRecorder";
@@ -26,6 +27,8 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
   const [stage, setStage] = useState<RecordingStage>("preparing");
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [shareNote, setShareNote] = useState<string | null>(null);
+  const [isSharing, setIsSharing] = useState(false);
   const [video, setVideo] = useState<GeneratedVideo | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -50,6 +53,7 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
     setStage("preparing");
     setProgress(0);
     setErrorMsg(null);
+    setShareNote(null);
 
     try {
       const result = await renderGreetingVideo({
@@ -76,6 +80,74 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
 
   const handleCancel = () => {
     abortRef.current?.abort();
+  };
+
+  const handleDownloadClick = () => {
+    if (!video) return;
+    console.info("[WishingBloom:Download]", {
+      ...video.diagnostics,
+      blobSizeBytes: video.blob.size,
+      blobMimeType: video.blob.type,
+      filename: video.filename,
+    });
+  };
+
+  const handleShare = async () => {
+    if (!video || status !== "done" || isSharing) return;
+    setShareNote(null);
+    setIsSharing(true);
+
+    try {
+      // Verify actual duration on the exact final Blob before sharing
+      const verifiedDuration =
+        video.diagnostics.actualDurationSeconds ?? (await measureVideoBlobDuration(video.blob));
+
+      const shareMime = video.blob.type || video.format.mimeType;
+      const file = new File([video.blob], video.filename, { type: shareMime });
+
+      console.info("[WishingBloom:Share]", {
+        ...video.diagnostics,
+        verifiedDurationSeconds: verifiedDuration,
+        fileSizeBytes: file.size,
+        fileType: file.type,
+        fileName: file.name,
+      });
+
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.share !== "function" ||
+        typeof navigator.canShare !== "function"
+      ) {
+        setShareNote(
+          "Direct file sharing is not supported in this browser. Please use Download to save and share the full video."
+        );
+        return;
+      }
+
+      if (!navigator.canShare({ files: [file] })) {
+        setShareNote(
+          `Your device share sheet does not accept ${video.format.label} (.${video.format.extension}) files directly. Please use Download to save the full ${verifiedDuration ? `${verifiedDuration.toFixed(1)}s ` : ""}video.`
+        );
+        return;
+      }
+
+      await navigator.share({
+        files: [file],
+        title: "Happy New Year 2027 — Wishing Bloom",
+        text: data.recipientName.trim()
+          ? `A New Year 2027 Wishing Bloom for ${data.recipientName.trim()}`
+          : "A New Year 2027 Wishing Bloom",
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      setShareNote(
+        "Could not complete sharing in the receiving app. Please use Download to save the full original video."
+      );
+    } finally {
+      setIsSharing(false);
+    }
   };
 
   return (
@@ -173,16 +245,38 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
             {status === "done" && video && (
               <div className="export-result">
                 <p className="intro__eyebrow" style={{ textAlign: "center", marginBottom: "0.5rem" }}>
-                  Video Ready ({video.format.label})
+                  Video Ready ({video.format.label}
+                  {video.diagnostics.actualDurationSeconds
+                    ? ` · ${video.diagnostics.actualDurationSeconds.toFixed(1)}s`
+                    : ""}
+                  )
                 </p>
                 <video className="export-video" src={video.url} controls playsInline />
+                {shareNote && (
+                  <p className="field__error" style={{ textAlign: "center", marginBottom: "0.75rem" }}>
+                    {shareNote}
+                  </p>
+                )}
                 <div className="export-actions">
-                  <a className="btn-bloom" href={video.url} download={video.filename}>
+                  <a
+                    className="btn-bloom"
+                    href={video.url}
+                    download={video.filename}
+                    onClick={handleDownloadClick}
+                  >
                     <span className="btn-bloom__text">
                       Download .{video.format.extension.toUpperCase()}
                     </span>
                     <span className="btn-bloom__shine" aria-hidden="true" />
                   </a>
+                  <button
+                    type="button"
+                    className="btn-subtle"
+                    disabled={isSharing}
+                    onClick={handleShare}
+                  >
+                    {isSharing ? "Preparing Share…" : "Share Video"}
+                  </button>
                   <button
                     type="button"
                     className="btn-subtle btn-subtle--ghost"
