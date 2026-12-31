@@ -199,3 +199,65 @@ export function createRecordingAudioStream(durationSec: number): {
     return { track: null, cleanup: () => {} };
   }
 }
+
+/**
+ * Renders the exact same gentle instrumental track offline into a sample-accurate
+ * stereo AudioBuffer for WebCodecs AAC encoding inside an MP4 container.
+ */
+export async function renderOfflineAudioPCM(
+  durationSec: number,
+  sampleRate = 48000
+): Promise<AudioBuffer | null> {
+  if (typeof window === "undefined" || typeof OfflineAudioContext === "undefined") {
+    return null;
+  }
+  try {
+    const totalSamples = Math.ceil(durationSec * sampleRate);
+    const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+    const master = offline.createGain();
+    master.connect(offline.destination);
+
+    master.gain.setValueAtTime(0.0001, 0.0);
+    master.gain.linearRampToValueAtTime(0.75, 1.2);
+    master.gain.setValueAtTime(0.75, Math.max(1.5, durationSec - 1.6));
+    master.gain.linearRampToValueAtTime(0.0001, durationSec);
+
+    let offset = 0;
+    let bar = 0;
+    while (offset < durationSec) {
+      const chord = CHORD_PROGRESSION[bar % CHORD_PROGRESSION.length];
+      const barDur = Math.min(chord.dur, durationSec - offset);
+      schedulePadChord(
+        offline as unknown as AudioContext,
+        master,
+        offset,
+        barDur,
+        chord.freqs
+      );
+      if (offset + 0.4 < durationSec) {
+        scheduleChime(
+          offline as unknown as AudioContext,
+          master,
+          offset + 0.4,
+          MELODY_NOTES[(bar * 2) % MELODY_NOTES.length],
+          0.05
+        );
+      }
+      if (offset + 2.1 < durationSec) {
+        scheduleChime(
+          offline as unknown as AudioContext,
+          master,
+          offset + 2.1,
+          MELODY_NOTES[(bar * 2 + 1) % MELODY_NOTES.length],
+          0.045
+        );
+      }
+      offset += chord.dur;
+      bar += 1;
+    }
+
+    return await offline.startRendering();
+  } catch {
+    return null;
+  }
+}
