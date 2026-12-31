@@ -15,9 +15,14 @@ import type { GeneratedVideo, GreetingData, SupportedVideoFormat } from "@/types
 
 export type RecordingStage = "preparing" | "rendering" | "recording";
 
+// Prioritize H.264 Level 4.0/4.2 MP4 (required for 1080x1920) + AAC before WebM fallbacks
 const CANDIDATE_FORMATS: SupportedVideoFormat[] = [
+  { mimeType: "video/mp4;codecs=avc1.640028,mp4a.40.2", extension: "mp4", label: "MP4 (H.264 High + AAC)" },
+  { mimeType: "video/mp4;codecs=avc1.4D4028,mp4a.40.2", extension: "mp4", label: "MP4 (H.264 Main + AAC)" },
+  { mimeType: "video/mp4;codecs=avc1.42E028,mp4a.40.2", extension: "mp4", label: "MP4 (H.264 Baseline + AAC)" },
   { mimeType: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", extension: "mp4", label: "MP4 (H.264 + AAC)" },
-  { mimeType: "video/mp4;codecs=avc1.42E01E", extension: "mp4", label: "MP4 (H.264)" },
+  { mimeType: "video/mp4;codecs=avc1.640028", extension: "mp4", label: "MP4 (H.264 High)" },
+  { mimeType: "video/mp4;codecs=avc1.4D4028", extension: "mp4", label: "MP4 (H.264 Main)" },
   { mimeType: "video/mp4", extension: "mp4", label: "MP4" },
   { mimeType: "video/webm;codecs=vp9,opus", extension: "webm", label: "WebM (VP9 + Opus)" },
   { mimeType: "video/webm;codecs=vp9", extension: "webm", label: "WebM (VP9)" },
@@ -25,6 +30,42 @@ const CANDIDATE_FORMATS: SupportedVideoFormat[] = [
   { mimeType: "video/webm;codecs=vp8", extension: "webm", label: "WebM (VP8)" },
   { mimeType: "video/webm", extension: "webm", label: "WebM" },
 ];
+
+function parseVideoCodec(mimeType: string): string {
+  const match = mimeType.match(/codecs\s*=\s*["']?([^;"']+)/i);
+  if (match && match[1]) {
+    return match[1].split(",")[0].trim();
+  }
+  if (mimeType.includes("mp4")) return "h264 (browser default)";
+  if (mimeType.includes("webm")) return "vp8/vp9 (browser default)";
+  return "unknown";
+}
+
+function createResilientRecorder(
+  stream: MediaStream,
+  mimeType: string,
+  videoBitsPerSecond: number,
+  audioBitsPerSecond: number | null
+): MediaRecorder {
+  const attempts: MediaRecorderOptions[] = [
+    audioBitsPerSecond
+      ? { mimeType, videoBitsPerSecond, audioBitsPerSecond }
+      : { mimeType, videoBitsPerSecond },
+    { mimeType, videoBitsPerSecond },
+    { mimeType },
+  ];
+  let lastErr: unknown;
+  for (const opts of attempts) {
+    try {
+      return new MediaRecorder(stream, opts);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("Could not initialize MediaRecorder with supported options.");
+}
 
 export function detectSupportedVideoFormat(): SupportedVideoFormat | null {
   if (typeof window === "undefined" || typeof MediaRecorder === "undefined") {
@@ -456,11 +497,16 @@ export async function renderGreetingVideo({
       stream.addTrack(audioHandle.track);
     }
 
+    const targetVideoBitrate = 6_000_000; // 6 Mbps for 1080x1920
+    const targetAudioBitrate = audioHandle.track ? 128_000 : null; // 128 kbps AAC/Opus
+
     const chunks: BlobPart[] = [];
-    const recorder = new MediaRecorder(stream, {
-      mimeType: format.mimeType,
-      videoBitsPerSecond: 3_000_000,
-    });
+    const recorder = createResilientRecorder(
+      stream,
+      format.mimeType,
+      targetVideoBitrate,
+      targetAudioBitrate
+    );
 
     let stopTimestamp = "";
     const startTimestamp = new Date().toISOString();
@@ -489,7 +535,8 @@ export async function renderGreetingVideo({
     });
 
     onStageChange("rendering");
-    recorder.start(1000);
+    // Single cohesive container without fragmented timeslice clusters
+    recorder.start();
     onStageChange("recording");
 
     let elapsed = 0;
@@ -660,13 +707,6 @@ export async function renderGreetingVideo({
         }
 
         if (elapsed >= duration) {
-          if (recorder.state === "recording") {
-            try {
-              recorder.requestData();
-            } catch {
-              // Ignore if browser disallows requestData immediately before stop
-            }
-          }
           if (recorder.state !== "inactive") {
             recorder.stop();
           }
@@ -684,10 +724,19 @@ export async function renderGreetingVideo({
     const url = URL.createObjectURL(blob);
     const safeRecipient =
       data.recipientName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "2027";
-    const filename = `new-year-2027-${safeRecipient}.${format.extension}`;
+    const resolvedMime = blob.type || format.mimeType;
+    const resolvedExt: "mp4" | "webm" = resolvedMime.includes("mp4") ? "mp4" : format.extension;
+    const filename = `new-year-2027-${safeRecipient}.${resolvedExt}`;
+    const effectiveDuration = actualDurationSeconds ?? duration;
     const diagnostics = {
+      recordingDurationSeconds: Number(elapsed.toFixed(2)),
       blobSizeBytes: blob.size,
-      blobMimeType: blob.type || format.mimeType,
+      blobSizeMB: (blob.size / (1024 * 1024)).toFixed(2),
+      blobMimeType: resolvedMime,
+      detectedVideoCodec: parseVideoCodec(resolvedMime),
+      configuredVideoBitrateBps: targetVideoBitrate,
+      actualAverageBitrateMbps: ((blob.size * 8) / Math.max(0.1, effectiveDuration) / 1_000_000).toFixed(2),
+      configuredAudioBitrateBps: targetAudioBitrate,
       filename,
       actualDurationSeconds,
       chunkCount: chunks.length,
@@ -695,12 +744,12 @@ export async function renderGreetingVideo({
       startTimestamp,
       stopTimestamp,
     };
-    console.info("[WishingBloom:VideoRecorder] Recording complete", diagnostics);
+    console.info("[WishingBloom:VideoRecorder] Diagnostics", diagnostics);
 
     return {
       url,
       blob,
-      format,
+      format: { ...format, mimeType: resolvedMime, extension: resolvedExt },
       filename,
       diagnostics,
     };

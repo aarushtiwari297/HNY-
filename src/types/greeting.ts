@@ -29,8 +29,14 @@ export interface SupportedVideoFormat {
 }
 
 export interface VideoDiagnostics {
+  recordingDurationSeconds: number;
   blobSizeBytes: number;
+  blobSizeMB: string;
   blobMimeType: string;
+  detectedVideoCodec: string;
+  configuredVideoBitrateBps: number;
+  actualAverageBitrateMbps: string;
+  configuredAudioBitrateBps: number | null;
   filename: string;
   actualDurationSeconds: number | null;
   chunkCount: number;

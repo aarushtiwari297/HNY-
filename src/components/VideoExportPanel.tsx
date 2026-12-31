@@ -105,28 +105,25 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
       const shareMime = video.blob.type || video.format.mimeType;
       const file = new File([video.blob], video.filename, { type: shareMime });
 
-      console.info("[WishingBloom:Share]", {
+      const canShareFiles =
+        typeof navigator !== "undefined" &&
+        typeof navigator.share === "function" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] });
+
+      console.info("[WishingBloom:Share] Diagnostics", {
         ...video.diagnostics,
         verifiedDurationSeconds: verifiedDuration,
         fileSizeBytes: file.size,
+        fileSizeMB: (file.size / (1024 * 1024)).toFixed(2),
         fileType: file.type,
         fileName: file.name,
+        canShareFiles,
       });
 
-      if (
-        typeof navigator === "undefined" ||
-        typeof navigator.share !== "function" ||
-        typeof navigator.canShare !== "function"
-      ) {
+      if (!canShareFiles) {
         setShareNote(
-          "Direct file sharing is not supported in this browser. Please use Download to save and share the full video."
-        );
-        return;
-      }
-
-      if (!navigator.canShare({ files: [file] })) {
-        setShareNote(
-          `Your device share sheet does not accept ${video.format.label} (.${video.format.extension}) files directly. Please use Download to save the full ${verifiedDuration ? `${verifiedDuration.toFixed(1)}s ` : ""}video.`
+          `Direct sharing of ${video.format.label} (.${video.format.extension}) is not supported on this device/browser. Please use Download to save the complete ${verifiedDuration ? `${verifiedDuration.toFixed(1)}s ` : ""}video (${video.diagnostics.blobSizeMB} MB) and share it manually.`
         );
         return;
       }
@@ -245,11 +242,11 @@ export function VideoExportPanel({ data, onClose }: VideoExportPanelProps) {
             {status === "done" && video && (
               <div className="export-result">
                 <p className="intro__eyebrow" style={{ textAlign: "center", marginBottom: "0.5rem" }}>
-                  Video Ready ({video.format.label}
+                  Video Ready · {video.format.label}
                   {video.diagnostics.actualDurationSeconds
                     ? ` · ${video.diagnostics.actualDurationSeconds.toFixed(1)}s`
                     : ""}
-                  )
+                  {` · ${video.diagnostics.blobSizeMB} MB`}
                 </p>
                 <video className="export-video" src={video.url} controls playsInline />
                 {shareNote && (
